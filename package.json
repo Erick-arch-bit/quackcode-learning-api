@@ -1,0 +1,20 @@
+{
+  "name": "quackcode-learning-api",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Servicio de aprendizaje QuackCode v1 - Contenido, evaluación declarativa y transacciones; introspección Auth por HTTP.",
+  "main": "src/index.ts",
+  "scripts": {
+    "start": "bun run src/index.ts",
+    "dev": "bun run --watch src/index.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "elysia": "^1.1.14",
+    "pg": "^8.11.3"
+  },
+  "devDependencies": {
+    "typescript": "^5.4.5"
+  }
+}
