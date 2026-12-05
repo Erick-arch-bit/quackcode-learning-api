@@ -38,6 +38,44 @@ export const attemptsRoutes = new Elysia({ prefix: '/attempts' })
       const client = await db()
       await client.query('BEGIN')
       try {
+        const access: any = await client.query(
+          `SELECT l.id
+           FROM learning.lessons l
+           JOIN learning.units u ON u.id = l.unit_id
+           JOIN learning.courses c ON c.id = u.course_id
+           JOIN learning.enrollments e ON e.course_id = c.id AND e.user_id = $2
+           WHERE l.id = $1 AND c.status IN ('published', 'archived')`,
+          [lesson_id, auth.userId]
+        )
+        if (access.rows.length === 0) {
+          await client.query('ROLLBACK')
+          set.status = 404
+          return errorResponse('LESSON_UNAVAILABLE', 'Lección no disponible para este usuario', 404)
+        }
+
+        if (mode === 'lesson') {
+          const locked: any = await client.query(
+            `SELECT previous.id
+             FROM learning.lessons target
+             JOIN learning.units target_unit ON target_unit.id = target.unit_id
+             JOIN learning.units previous_unit ON previous_unit.course_id = target_unit.course_id
+             JOIN learning.lessons previous ON previous.unit_id = previous_unit.id
+             LEFT JOIN learning.lesson_progress progress
+               ON progress.lesson_id = previous.id AND progress.user_id = $2
+             WHERE target.id = $1
+               AND (previous_unit.position < target_unit.position
+                 OR (previous_unit.position = target_unit.position AND previous.position < target.position))
+               AND progress.passed_at IS NULL
+             LIMIT 1`,
+            [lesson_id, auth.userId]
+          )
+          if (locked.rows.length > 0) {
+            await client.query('ROLLBACK')
+            set.status = 403
+            return errorResponse('LESSON_LOCKED', 'Completa las lecciones anteriores para continuar', 403)
+          }
+        }
+
         if (mode === 'lesson') {
           const active: any = await client.query(
             `SELECT id, lesson_id, mode FROM learning.attempts WHERE user_id = $1 AND status = 'active'`,

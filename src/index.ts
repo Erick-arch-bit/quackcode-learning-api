@@ -37,19 +37,20 @@ const app = new Elysia()
       return new Response(JSON.stringify({ status: 'not ready' }), { status: 503 })
     }
   })
-  // Rutas de API (cada una con su propio prefijo)
-  .use(coursesRoutes)       // /courses
-  .use(unitsRoutes)         // /units
-  .use(lessonsRoutes)       // /lessons
-  .use(questionsRoutes)     // /questions
-  .use(attemptsRoutes)      // /attempts
-  .use(progressRoutes)      // /progress
-  .use(gamificationRoutes)  // /stats
-  .use(reviewRoutes)        // /review
-  .use(notesRoutes)         // /notes
-  .use(conceptsRoutes)      // /concepts
-  .use(achievementsRoutes)  // /achievements
-  .use(adminRoutes)         // /admin/{colección}
+  // Endpoints funcionales versionados; health/ready quedan sin prefijo.
+  .group('/v1', (api) => api
+    .use(coursesRoutes)
+    .use(unitsRoutes)
+    .use(lessonsRoutes)
+    .use(questionsRoutes)
+    .use(attemptsRoutes)
+    .use(progressRoutes)
+    .use(gamificationRoutes)
+    .use(reviewRoutes)
+    .use(notesRoutes)
+    .use(conceptsRoutes)
+    .use(achievementsRoutes)
+    .use(adminRoutes))
   // Manejo global de errores
   .onError(({ code, error, set }) => {
     if (code === 'NOT_FOUND') {

@@ -48,16 +48,3 @@ export const unitsRoutes = new Elysia({ prefix: '/units' })
     },
     { body: t.Object({ course_id: t.String(), position: t.Number(), title: t.String() }) }
   )
-  .get(
-    '/:courseId',
-    async ({ params, set }: any) => {
-      const client = await db()
-      const res = await client.query<{
-        id: string; course_id: string; position: number; title: string
-      }>(
-        `SELECT id, course_id, position, title FROM learning.units WHERE course_id = $1 ORDER BY position`,
-        [params.courseId]
-      )
-      return res.rows
-    }
-  )

@@ -20,7 +20,7 @@ export async function introspectToken(token: string): Promise<IntrospectResult> 
   const timeoutId = setTimeout(() => controller.abort(), config.introspectTimeoutMs)
 
   try {
-    const res = await fetch(`${config.authInternalUrl}/internal/introspect`, {
+    const res = await fetch(`${config.authInternalUrl}/v1/auth/internal/introspect`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
