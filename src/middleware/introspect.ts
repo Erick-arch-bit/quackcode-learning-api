@@ -38,6 +38,10 @@ export async function authenticate(headers: HeaderBag): Promise<{ ok: true; auth
     result = await introspectToken(token)
   } catch (err) {
     // Falla cerrado: Auth no disponible
+    console.error(
+      '[learning-api] Auth introspection failed:',
+      err instanceof Error ? err.message : 'unknown error'
+    )
     return {
       ok: false,
       status: 503,
