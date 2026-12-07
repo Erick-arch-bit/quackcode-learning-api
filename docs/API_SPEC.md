@@ -19,7 +19,7 @@ Base URL independiente por API, prefijo /v1 salvo health/ready. JSON. Authorizat
 | GET /lessons/:id | ninguna | id,title,theory,question_count; no respuestas |
 | POST /attempts | lesson_id,mode=lesson | attempt_id,status,questions públicas,lives |
 | GET /attempts/:id | ninguna | preguntas públicas, respuestas ya calificadas, estado |
-| POST /attempts/:id/answers | question_id,response | correct,correct_response,explanation,lives,answered_count |
+| POST /attempts/:id/answers | question_id,response | correct,correct_response,explanation,lives,answered_count,status |
 | POST /attempts/:id/finish | ninguna | status,score,xp_awarded,lives,unlocked_lesson_id nullable |
 | POST /attempts/:id/abandon | ninguna | 204; no restaurar vidas |
 | GET /progress | course_id opcional | cursos y progreso |
@@ -38,4 +38,6 @@ Para cada colección courses, units, lessons, questions, concepts: GET/POST /adm
 ```json
 {"id":"uuid","type":"single_choice","prompt":"¿Qué imprime?","code":"print(2+3)","payload":{"options":[{"id":"a","text":"5"},{"id":"b","text":"23"}]}}
 ```
-Respuesta enviada: {"question_id":"uuid","response":"a"}. Respuesta del servidor: {"correct":true,"correct_response":"a","explanation":"Suma dos enteros.","lives":5,"answered_count":1}. No se acepta XP ni user_id del cliente. Si se repite una solicitud de inicio mientras existe intento activo de la misma lección y modo, devolver ese intento; si es otro, 409 con id activo. Repaso inicia con mode=review y lesson_id, selecciona hasta cinco pendientes de esa lección. Si no hay pendientes, 409. En modo repaso no consumir vidas ni otorgar XP. Los recursos archivados siguen disponibles a inscritos para conservar progreso.
+Respuesta enviada: {"question_id":"uuid","response":"a"}. Respuesta del servidor: {"correct":true,"correct_response":"a","explanation":"Suma dos enteros.","lives":5,"answered_count":1,"status":"active"}. `status` indica el estado actual del intento; `attempt_status` se devuelve también como alias de compatibilidad. No se acepta XP ni user_id del cliente. Si se repite una solicitud de inicio mientras existe intento activo de la misma lección y modo, devolver ese intento; si es otro, 409 con id activo. Repaso inicia con mode=review y lesson_id, selecciona hasta cinco pendientes de esa lección. Si no hay pendientes, 409. En modo repaso no consumir vidas ni otorgar XP. Los recursos archivados siguen disponibles a inscritos para conservar progreso.
+
+`GET /lessons/:id` requiere Bearer, inscripción al curso y que la lección esté desbloqueada. `GET /courses/:id/units` requiere Bearer e inscripción al curso.
