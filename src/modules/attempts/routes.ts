@@ -7,6 +7,7 @@
 import { Elysia, t } from 'elysia'
 import { db } from '../../db'
 import { authenticate } from '../../middleware/introspect'
+import { parseAnswerKey } from '../questions/validation'
 
 function errorResponse(code: string, message: string, status: number, fields?: Record<string, string>) {
   return new Response(
@@ -650,7 +651,7 @@ async function getQuestionById(client: any, questionId: string): Promise<any> {
     id: q.id,
     type: q.type,
     payload: typeof q.payload === 'string' ? JSON.parse(q.payload) : q.payload,
-    answer_key: typeof q.answer_key === 'string' ? JSON.parse(q.answer_key) : q.answer_key,
+    answer_key: parseAnswerKey(q.answer_key, q.type),
     explanation: q.explanation,
   }
 }

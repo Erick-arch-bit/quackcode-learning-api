@@ -11,6 +11,21 @@ const supportedTypes = new Set([
   'predict_output', 'find_error', 'match_pairs', 'multiple_choice',
 ])
 
+const stringAnswerTypes = new Set([
+  'single_choice', 'fill_choice', 'predict_output', 'find_error',
+])
+
+/** pg decodes JSONB values before returning them; in particular, JSON strings
+ * arrive as plain JS strings and must not be JSON.parse'd a second time. */
+export function parseAnswerKey(value: unknown, type: string): unknown {
+  if (typeof value !== 'string' || stringAnswerTypes.has(type)) return value
+  try {
+    return JSON.parse(value)
+  } catch {
+    return value
+  }
+}
+
 function isRecord(value: unknown): value is Record<string, any> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }

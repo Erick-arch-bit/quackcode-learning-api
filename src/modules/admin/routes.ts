@@ -8,7 +8,7 @@
 import { Elysia, t } from 'elysia'
 import { db } from '../../db'
 import { authenticate } from '../../middleware/introspect'
-import { validateQuestionRecord } from '../questions/validation'
+import { parseAnswerKey, validateQuestionRecord } from '../questions/validation'
 
 function errorResponse(code: string, message: string, status: number, fields?: Record<string, string>) {
   return new Response(
@@ -192,7 +192,7 @@ adminRoutes.post(
         }
         for (const question of questions.rows) {
           const payload = typeof question.payload === 'string' ? JSON.parse(question.payload) : question.payload
-          const answerKey = typeof question.answer_key === 'string' ? JSON.parse(question.answer_key) : question.answer_key
+          const answerKey = parseAnswerKey(question.answer_key, question.type)
           const issue = validateQuestionRecord({ ...question, payload, answer_key: answerKey })
           if (issue) {
             set.status = 422
@@ -507,7 +507,7 @@ adminRoutes.patch(
       return errorResponse('VALIDATION_ERROR', 'Datos inválidos', 422, { position: 'Debe ser un entero mayor que cero' })
     }
     const payload = typeof values.payload === 'string' ? JSON.parse(values.payload) : values.payload
-    const answerKey = typeof values.answer_key === 'string' ? JSON.parse(values.answer_key) : values.answer_key
+    const answerKey = parseAnswerKey(values.answer_key, values.type)
     const issue = validateQuestionRecord({ ...values, payload, answer_key: answerKey })
     if (issue) {
       set.status = 422
