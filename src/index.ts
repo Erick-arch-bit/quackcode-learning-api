@@ -88,9 +88,10 @@ const app = new Elysia()
       set.status = 503
       return { error: { code: 'DEPENDENCY_UNAVAILABLE', message: 'Servicio de datos no disponible' }, request_id: crypto.randomUUID() }
     }
-    console.error(error)
+    const requestId = crypto.randomUUID()
+    console.error(`[Learning API] request_id=${requestId} code=${String(code)}`, error)
     set.status = 500
-    return { error: { code: 'INTERNAL_ERROR', message: 'Error interno del servidor' }, request_id: crypto.randomUUID() }
+    return { error: { code: 'INTERNAL_ERROR', message: 'Error interno del servidor' }, request_id: requestId }
   })
 
 app.listen({ port: config.port, hostname: '0.0.0.0' })
