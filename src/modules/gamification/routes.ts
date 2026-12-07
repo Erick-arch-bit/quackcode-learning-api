@@ -53,6 +53,17 @@ export const gamificationRoutes = new Elysia({ prefix: '/stats' })
         return { xp: 0, lives: 5, level: 'Aprendiz', streak: 0, coins: 0, next_life_at: null }
       }
 
+      const now = new Date()
+      const rawLives = Number(row.lives)
+      const lifeTimestamp = new Date(row.lives_updated_at)
+      const elapsedIntervals = rawLives < 5
+        ? Math.max(0, Math.floor((now.getTime() - lifeTimestamp.getTime()) / (30 * 60 * 1000)))
+        : 0
+      const lives = Math.min(5, rawLives + elapsedIntervals)
+      const nextLifeAt = lives < 5
+        ? new Date(lifeTimestamp.getTime() + (elapsedIntervals + 1) * 30 * 60 * 1000)
+        : null
+
       // Calcular nivel por umbral
       let level = LEVELS[0].name
       for (const lvl of LEVELS) {
@@ -60,18 +71,26 @@ export const gamificationRoutes = new Elysia({ prefix: '/stats' })
         else break
       }
 
-      // Calcular próxima recuperación de vida
-      let nextLifeAt = null
-      if (row.lives < 5 && row.lives_updated_at) {
-        const nextLife = new Date(row.lives_updated_at.getTime() + 30 * 60 * 1000)
-        nextLifeAt = nextLife
+      let streak = Number(row.streak)
+      if (row.last_study_date) {
+        const lastStudyDate = row.last_study_date instanceof Date
+          ? row.last_study_date.toISOString().slice(0, 10)
+          : String(row.last_study_date).slice(0, 10)
+        const todayParts = new Intl.DateTimeFormat('en-CA', {
+          timeZone: auth.auth.timezone,
+          year: 'numeric', month: '2-digit', day: '2-digit',
+        }).formatToParts(now)
+        const todayValues = Object.fromEntries(todayParts.map((part) => [part.type, part.value]))
+        const today = `${todayValues.year}-${todayValues.month}-${todayValues.day}`
+        const dayGap = Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${lastStudyDate}T00:00:00Z`)) / 86_400_000)
+        if (dayGap > 1) streak = 0
       }
 
       return {
         xp: row.xp,
-        lives: row.lives,
+        lives,
         level,
-        streak: row.streak,
+        streak,
         coins: row.coins,
         next_life_at: nextLifeAt,
       }

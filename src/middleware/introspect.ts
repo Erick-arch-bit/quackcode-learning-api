@@ -11,10 +11,19 @@ export interface AuthContext {
   userId: string
   sessionId: string
   role: string
+  timezone: string
 }
 
-export async function authenticate(headers: Headers): Promise<{ ok: true; auth: AuthContext; body?: never } | { ok: false; status: number; body: unknown }> {
-  const authHeader = headers.get('authorization')
+type HeaderBag = Headers | Record<string, string | undefined>
+
+function readHeader(headers: HeaderBag, name: string): string | undefined {
+  if (headers instanceof Headers) return headers.get(name) ?? undefined
+  const entry = Object.entries(headers).find(([key]) => key.toLowerCase() === name.toLowerCase())
+  return entry?.[1]
+}
+
+export async function authenticate(headers: HeaderBag): Promise<{ ok: true; auth: AuthContext; body?: never } | { ok: false; status: number; body: unknown }> {
+  const authHeader = readHeader(headers, 'authorization')
   if (!authHeader?.startsWith('Bearer ')) {
     return {
       ok: false,
@@ -44,7 +53,7 @@ export async function authenticate(headers: Headers): Promise<{ ok: true; auth: 
     }
   }
 
-  return { ok: true, auth: { userId: result.sub, sessionId: result.sid, role: result.role } }
+  return { ok: true, auth: { userId: result.sub, sessionId: result.sid, role: result.role, timezone: result.timezone } }
 }
 
 export function requireRole(auth: AuthContext, allowed: string[]): boolean {

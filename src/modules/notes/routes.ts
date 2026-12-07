@@ -7,23 +7,13 @@
 import { Elysia, t } from 'elysia'
 import { db } from '../../db'
 import { authenticate } from '../../middleware/introspect'
+import { invalidPageResponse, pageResult, parsePage } from '../../http/pagination'
 
 function errorResponse(code: string, message: string, status: number, fields?: Record<string, string>) {
   return new Response(
     JSON.stringify({ error: { code, message, ...(fields ? { fields } : {}) }, request_id: crypto.randomUUID() }),
     { status, headers: { 'content-type': 'application/json; charset=utf-8' } }
   )
-}
-
-function paginate<T extends { id: string }>(items: T[], limit: number, cursor?: string) {
-  let start = 0
-  if (cursor) {
-    const idx = items.findIndex((it) => it.id === cursor)
-    start = idx >= 0 ? idx + 1 : items.length
-  }
-  const page = items.slice(start, start + limit)
-  const next = page.length === limit ? page[page.length - 1].id : null
-  return { items: page, next_cursor: next }
 }
 
 export const notesRoutes = new Elysia({ prefix: '/notes' })
@@ -37,18 +27,27 @@ export const notesRoutes = new Elysia({ prefix: '/notes' })
       }
       const auth = authResult.auth
 
-      const limit = Math.min(Math.max(Number(query.limit ?? 20), 1), 50)
+      const page = parsePage(query)
+      if (!page) {
+        set.status = 422
+        return invalidPageResponse()
+      }
       const client = await db()
       const res = await client.query<{
         id: string; title: string; body: string; created_at: Date; updated_at: Date
       }>(
         `SELECT id, title, body, created_at, updated_at FROM learning.notes
          WHERE user_id = $1
-         ORDER BY updated_at DESC
-         LIMIT $2`,
-        [auth.userId, limit]
+           AND ($2::uuid IS NULL OR (updated_at, id) < (
+             SELECT cursor_note.updated_at, cursor_note.id
+             FROM learning.notes cursor_note
+             WHERE cursor_note.id = $2 AND cursor_note.user_id = $1
+           ))
+         ORDER BY updated_at DESC, id DESC
+         LIMIT $3`,
+        [auth.userId, page.cursor, page.limit + 1]
       )
-      return paginate(res.rows, limit)
+      return pageResult(res.rows, page.limit)
     }
   )
   .post(

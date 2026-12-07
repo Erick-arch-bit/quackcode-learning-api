@@ -30,6 +30,10 @@ export const attemptsRoutes = new Elysia({ prefix: '/attempts' })
       const auth = authResult.auth
 
       const { lesson_id, mode = 'lesson' } = body as { lesson_id: string; mode?: string }
+      if (!['lesson', 'review'].includes(mode)) {
+        set.status = 422
+        return errorResponse('VALIDATION_ERROR', 'Modo de intento inválido', 422, { mode: 'Usa lesson o review' })
+      }
       if (!lesson_id) {
         set.status = 422
         return errorResponse('VALIDATION_ERROR', 'lesson_id requerido', 422, { lesson_id: 'Requerido' })
@@ -38,6 +42,7 @@ export const attemptsRoutes = new Elysia({ prefix: '/attempts' })
       const client = await db()
       await client.query('BEGIN')
       try {
+        await lockStatsAndRecoverLives(client, auth.userId)
         const access: any = await client.query(
           `SELECT l.id
            FROM learning.lessons l
@@ -76,27 +81,28 @@ export const attemptsRoutes = new Elysia({ prefix: '/attempts' })
           }
         }
 
-        if (mode === 'lesson') {
-          const active: any = await client.query(
-            `SELECT id, lesson_id, mode FROM learning.attempts WHERE user_id = $1 AND status = 'active'`,
-            [auth.userId]
-          )
-          if (active.rows.length > 0) {
-            const existing = active.rows[0]
-            if (existing.lesson_id === lesson_id && existing.mode === mode) {
-              await client.query('COMMIT')
-              const questions = await getPublicQuestions(client, lesson_id)
-              const lives = await getLives(client, auth.userId)
-              return { attempt_id: existing.id, status: existing.status, questions, lives }
-            }
-            await client.query('ROLLBACK')
-            set.status = 409
-            return errorResponse('ACTIVE_ATTEMPT', `Ya existe un intento activo de la lección ${existing.lesson_id} (modo ${existing.mode})`, 409, {
-              active_attempt_id: existing.id,
-              active_lesson_id: existing.lesson_id,
-              active_mode: existing.mode,
-            })
+        const active: any = await client.query(
+          `SELECT id, lesson_id, mode, question_ids FROM learning.attempts WHERE user_id = $1 AND status = 'active'`,
+          [auth.userId]
+        )
+        if (active.rows.length > 0) {
+          const existing = active.rows[0]
+          if (existing.lesson_id === lesson_id && existing.mode === mode) {
+            await client.query('COMMIT')
+            const frozenIds: string[] = typeof existing.question_ids === 'string'
+              ? JSON.parse(existing.question_ids)
+              : existing.question_ids
+            const questions = await getPublicQuestionsByIds(client, frozenIds)
+            const lives = await getLives(client, auth.userId)
+            return { attempt_id: existing.id, status: existing.status, questions, lives }
           }
+          await client.query('ROLLBACK')
+          set.status = 409
+          return errorResponse('ACTIVE_ATTEMPT', `Ya existe un intento activo de la lección ${existing.lesson_id} (modo ${existing.mode})`, 409, {
+            active_attempt_id: existing.id,
+            active_lesson_id: existing.lesson_id,
+            active_mode: existing.mode,
+          })
         }
 
         let questionIds: string[] = []
@@ -226,6 +232,7 @@ export const attemptsRoutes = new Elysia({ prefix: '/attempts' })
       const client = await db()
       await client.query('BEGIN')
       try {
+        await lockStatsAndRecoverLives(client, auth.userId)
         const attempt: any = await client.query(
           `SELECT id, user_id, status, question_ids, mode FROM learning.attempts WHERE id = $1 FOR UPDATE`,
           [params.id]
@@ -241,12 +248,6 @@ export const attemptsRoutes = new Elysia({ prefix: '/attempts' })
           set.status = 404
           return errorResponse('NOT_FOUND', 'Intento no encontrado', 404)
         }
-        if (att.status !== 'active') {
-          await client.query('ROLLBACK')
-          set.status = 409
-          return errorResponse('ATTEMPT_NOT_ACTIVE', 'El intento no está activo', 409)
-        }
-
         const questionIds: string[] = typeof att.question_ids === 'string' ? JSON.parse(att.question_ids) : att.question_ids
         if (!questionIds.includes(question_id)) {
           await client.query('ROLLBACK')
@@ -254,11 +255,28 @@ export const attemptsRoutes = new Elysia({ prefix: '/attempts' })
           return errorResponse('NOT_FOUND', 'Pregunta no pertenece a este intento', 404)
         }
 
+        const answered: any = await client.query(
+          `SELECT question_id FROM learning.user_answers WHERE attempt_id = $1`,
+          [params.id]
+        )
+        const answeredSet = new Set(answered.rows.map((row: any) => row.question_id))
+        const nextQuestionId = questionIds.find((id) => !answeredSet.has(id))
+        if (question_id !== nextQuestionId && !answeredSet.has(question_id)) {
+          await client.query('ROLLBACK')
+          set.status = 409
+          return errorResponse('ANSWER_OUT_OF_ORDER', 'Responde las preguntas en el orden presentado', 409)
+        }
+
         const existingAnswer: any = await client.query(
           `SELECT correct, response FROM learning.user_answers WHERE attempt_id = $1 AND question_id = $2`,
           [params.id, question_id]
         )
         if (existingAnswer.rows.length > 0) {
+          if (!jsonEqual(existingAnswer.rows[0].response, response)) {
+            await client.query('ROLLBACK')
+            set.status = 409
+            return errorResponse('ANSWER_CONFLICT', 'La pregunta ya fue respondida con una respuesta diferente', 409)
+          }
           await client.query('ROLLBACK')
           const question = await getQuestionById(client, question_id)
           const lives = await getLives(client, auth.userId)
@@ -268,7 +286,14 @@ export const attemptsRoutes = new Elysia({ prefix: '/attempts' })
             explanation: question ? question.explanation : null,
             lives,
             answered_count: await countAnswers(client, params.id),
+            attempt_status: att.status,
           }
+        }
+
+        if (att.status !== 'active') {
+          await client.query('ROLLBACK')
+          set.status = 409
+          return errorResponse('ATTEMPT_NOT_ACTIVE', 'El intento no está activo', 409)
         }
 
         const question = await getQuestionById(client, question_id)
@@ -276,6 +301,12 @@ export const attemptsRoutes = new Elysia({ prefix: '/attempts' })
           await client.query('ROLLBACK')
           set.status = 404
           return errorResponse('NOT_FOUND', 'Pregunta no encontrada', 404)
+        }
+
+        if (!isResponseValid(question, response)) {
+          await client.query('ROLLBACK')
+          set.status = 422
+          return errorResponse('VALIDATION_ERROR', 'Formato de respuesta inválido', 422, { response: 'La respuesta no coincide con el tipo y opciones de la pregunta' })
         }
 
         const correct = evaluateResponse(question, response)
@@ -292,19 +323,29 @@ export const attemptsRoutes = new Elysia({ prefix: '/attempts' })
 
         if (livesChange !== 0) {
           await client.query(
-            `UPDATE learning.user_stats SET lives = GREATEST(0, lives + $1), lives_updated_at = now() WHERE user_id = $2`,
+            `UPDATE learning.user_stats
+             SET lives = GREATEST(0, lives + $1),
+                 lives_updated_at = CASE WHEN lives = 5 THEN now() ELSE lives_updated_at END
+             WHERE user_id = $2`,
             [livesChange, auth.userId]
           )
-          const statsCheck: any = await client.query('SELECT user_id FROM learning.user_stats WHERE user_id = $1', [auth.userId])
-          if (statsCheck.rows.length === 0) {
-            await client.query(
-              `INSERT INTO learning.user_stats (user_id, lives, lives_updated_at) VALUES ($1, $2, now())`,
-              [auth.userId, 5 + livesChange]
-            )
-          }
         }
 
         const lives = await getLives(client, auth.userId)
+        const answeredCount = await countAnswers(client, params.id)
+        let attemptStatus = 'active'
+        if (att.mode === 'lesson' && lives === 0 && answeredCount < questionIds.length) {
+          const scoreResult: any = await client.query(
+            `SELECT count(*) FILTER (WHERE correct)::int AS correct_count FROM learning.user_answers WHERE attempt_id = $1`,
+            [params.id]
+          )
+          const score = Math.round((scoreResult.rows[0].correct_count / questionIds.length) * 100)
+          await client.query(
+            `UPDATE learning.attempts SET status = 'failed', finished_at = now(), score = $1, xp_awarded = 0 WHERE id = $2`,
+            [score, params.id]
+          )
+          attemptStatus = 'failed'
+        }
         await client.query('COMMIT')
 
         return {
@@ -312,7 +353,8 @@ export const attemptsRoutes = new Elysia({ prefix: '/attempts' })
           correct_response: question.answer_key,
           explanation: question.explanation,
           lives,
-          answered_count: await countAnswers(client, params.id),
+          answered_count: answeredCount,
+          attempt_status: attemptStatus,
         }
       } catch (err) {
         await client.query('ROLLBACK')
@@ -335,8 +377,10 @@ export const attemptsRoutes = new Elysia({ prefix: '/attempts' })
       const client = await db()
       await client.query('BEGIN')
       try {
+        await lockStatsAndRecoverLives(client, auth.userId)
         const attempt: any = await client.query(
-          `SELECT id, user_id, status, mode FROM learning.attempts WHERE id = $1 FOR UPDATE`,
+          `SELECT id, user_id, lesson_id, status, mode, score, xp_awarded
+           FROM learning.attempts WHERE id = $1 FOR UPDATE`,
           [params.id]
         )
         if (attempt.rows.length === 0) {
@@ -351,11 +395,39 @@ export const attemptsRoutes = new Elysia({ prefix: '/attempts' })
           return errorResponse('NOT_FOUND', 'Intento no encontrado', 404)
         }
 
-        const lessonRes: any = await client.query(
-          `SELECT lesson_id FROM learning.attempts WHERE id = $1`,
-          [params.id]
-        )
-        const lessonId = lessonRes.rows[0].lesson_id
+        if (att.status !== 'active') {
+          if (att.status === 'abandoned') {
+            await client.query('ROLLBACK')
+            set.status = 409
+            return errorResponse('ATTEMPT_NOT_ACTIVE', 'El intento fue abandonado', 409)
+          }
+          let unlockedLessonId: string | null = null
+          if (att.status === 'passed' && att.mode === 'lesson') {
+            const next: any = await client.query(
+              `SELECT next_lesson.id
+               FROM learning.lessons current_lesson
+               JOIN learning.units current_unit ON current_unit.id = current_lesson.unit_id
+               JOIN learning.lessons next_lesson ON TRUE
+               JOIN learning.units next_unit ON next_unit.id = next_lesson.unit_id
+               WHERE current_lesson.id = $1 AND next_unit.course_id = current_unit.course_id
+                 AND (next_unit.position, next_lesson.position) > (current_unit.position, current_lesson.position)
+               ORDER BY next_unit.position, next_lesson.position
+               LIMIT 1`,
+              [att.lesson_id]
+            )
+            unlockedLessonId = next.rows[0]?.id ?? null
+          }
+          await client.query('COMMIT')
+          return {
+            status: att.status,
+            score: att.score,
+            xp_awarded: att.xp_awarded,
+            lives: await getLives(client, auth.userId),
+            unlocked_lesson_id: unlockedLessonId,
+          }
+        }
+
+        const lessonId = att.lesson_id
 
         const questionIdsRes: any = await client.query(
           `SELECT question_ids FROM learning.attempts WHERE id = $1`,
@@ -372,6 +444,12 @@ export const attemptsRoutes = new Elysia({ prefix: '/attempts' })
         const answeredIds = new Set(answers.rows.map((r: any) => r.question_id))
         const allAnswered = questionIds.every((id: string) => answeredIds.has(id))
         const correctCount = answers.rows.filter((r: any) => r.correct).length
+        const livesNow = await getLives(client, auth.userId)
+        if (!allAnswered && (att.mode === 'review' || livesNow > 0)) {
+          await client.query('ROLLBACK')
+          set.status = 409
+          return errorResponse('ATTEMPT_INCOMPLETE', 'Responde todas las preguntas o agota tus vidas antes de finalizar', 409)
+        }
 
         let status = att.status
         let score: number | null = null
@@ -380,7 +458,7 @@ export const attemptsRoutes = new Elysia({ prefix: '/attempts' })
 
         if (att.mode === 'lesson') {
           const total = questionIds.length
-          const passed = correctCount >= Math.ceil(total * 0.8)
+          const passed = allAnswered && correctCount >= Math.ceil(total * 0.8)
           score = Math.round((correctCount / total) * 100)
           status = passed ? 'passed' : 'failed'
 
@@ -405,16 +483,18 @@ export const attemptsRoutes = new Elysia({ prefix: '/attempts' })
             const nextLesson: any = await client.query(
               `SELECT l.id FROM learning.lessons l
                JOIN learning.units u ON u.id = l.unit_id
-               WHERE u.course_id = (SELECT course_id FROM learning.units WHERE id = (SELECT unit_id FROM learning.lessons WHERE id = $1))
-                 AND l.position > (SELECT position FROM learning.lessons WHERE id = $1)
-               ORDER BY l.position LIMIT 1`,
+               JOIN learning.lessons current_lesson ON current_lesson.id = $1
+               JOIN learning.units current_unit ON current_unit.id = current_lesson.unit_id
+               WHERE u.course_id = current_unit.course_id
+                 AND (u.position, l.position) > (current_unit.position, current_lesson.position)
+               ORDER BY u.position, l.position LIMIT 1`,
               [lessonId]
             )
             if (nextLesson.rows.length > 0) unlockedLessonId = nextLesson.rows[0].id
           }
 
           if (passed) {
-            await updateStreak(client, auth.userId)
+            await updateStreak(client, auth.userId, auth.timezone)
           }
         } else {
           status = 'passed'
@@ -500,24 +580,45 @@ export const attemptsRoutes = new Elysia({ prefix: '/attempts' })
 
 async function getLives(client: any, userId: string): Promise<number> {
   const res: any = await client.query(
-    `SELECT lives FROM learning.user_stats WHERE user_id = $1`,
+    `SELECT lives, lives_updated_at FROM learning.user_stats WHERE user_id = $1`,
     [userId]
   )
-  return res.rows.length > 0 ? res.rows[0].lives : 5
+  if (res.rows.length === 0) return 5
+  return effectiveLives(res.rows[0], new Date())
 }
 
-async function getPublicQuestions(client: any, lessonId: string): Promise<any[]> {
-  const res: any = await client.query(
-    `SELECT id, type, prompt, code, payload, explanation FROM learning.questions WHERE lesson_id = $1 ORDER BY position`,
-    [lessonId]
+function effectiveLives(row: { lives: number; lives_updated_at: Date }, now: Date): number {
+  const lives = Number(row.lives)
+  if (lives >= 5) return 5
+  const elapsed = Math.floor((now.getTime() - new Date(row.lives_updated_at).getTime()) / (30 * 60 * 1000))
+  return Math.min(5, lives + Math.max(0, elapsed))
+}
+
+async function lockStatsAndRecoverLives(client: any, userId: string): Promise<number> {
+  await client.query(
+    `INSERT INTO learning.user_stats (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING`,
+    [userId]
   )
-  return res.rows.map((q: any) => ({
-    id: q.id,
-    type: q.type,
-    prompt: q.prompt,
-    code: q.code,
-    payload: typeof q.payload === 'string' ? JSON.parse(q.payload) : q.payload,
-  }))
+  const res: any = await client.query(
+    `SELECT lives, lives_updated_at FROM learning.user_stats WHERE user_id = $1 FOR UPDATE`,
+    [userId]
+  )
+  const row = res.rows[0]
+  const now = new Date()
+  const oldLives = Number(row.lives)
+  const newLives = effectiveLives(row, now)
+  if (newLives > oldLives) {
+    const elapsed = newLives - oldLives
+    const oldUpdatedAt = new Date(row.lives_updated_at)
+    const updatedAt = newLives === 5
+      ? now
+      : new Date(oldUpdatedAt.getTime() + elapsed * 30 * 60 * 1000)
+    await client.query(
+      `UPDATE learning.user_stats SET lives = $1, lives_updated_at = $2 WHERE user_id = $3`,
+      [newLives, updatedAt, userId]
+    )
+  }
+  return newLives
 }
 
 async function getPublicQuestionsByIds(client: any, questionIds: string[]): Promise<any[]> {
@@ -526,13 +627,14 @@ async function getPublicQuestionsByIds(client: any, questionIds: string[]): Prom
     `SELECT id, type, prompt, code, payload, explanation FROM learning.questions WHERE id = ANY($1::uuid[]) ORDER BY position`,
     [questionIds]
   )
-  return res.rows.map((q: any) => ({
+  const byId = new Map(res.rows.map((q: any) => [q.id, {
     id: q.id,
     type: q.type,
     prompt: q.prompt,
     code: q.code,
     payload: typeof q.payload === 'string' ? JSON.parse(q.payload) : q.payload,
-  }))
+  }]))
+  return questionIds.map((id) => byId.get(id)).filter(Boolean)
 }
 
 async function getQuestionById(client: any, questionId: string): Promise<any> {
@@ -557,6 +659,42 @@ async function countAnswers(client: any, attemptId: string): Promise<number> {
     [attemptId]
   )
   return Number(res.rows[0].count)
+}
+
+function jsonEqual(left: unknown, right: unknown): boolean {
+  const canonical = (value: any): any => {
+    if (Array.isArray(value)) return value.map(canonical)
+    if (value !== null && typeof value === 'object') {
+      return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])]))
+    }
+    return value
+  }
+  return JSON.stringify(canonical(left)) === JSON.stringify(canonical(right))
+}
+
+function isResponseValid(question: any, response: any): boolean {
+  const payload = question.payload ?? {}
+  const optionIds = (items: any): string[] => Array.isArray(items) ? items.map((item) => item?.id) : []
+  if (question.type === 'true_false') return typeof response === 'boolean'
+  if (['single_choice', 'fill_choice', 'predict_output', 'find_error'].includes(question.type)) {
+    return typeof response === 'string' && optionIds(payload.options).includes(response)
+  }
+  if (question.type === 'multiple_choice') {
+    return Array.isArray(response) && response.length > 0 && response.every((id: any) => typeof id === 'string' && optionIds(payload.options).includes(id)) && new Set(response).size === response.length
+  }
+  if (question.type === 'order_code') {
+    const ids = optionIds(payload.blocks)
+    return Array.isArray(response) && response.length === ids.length && response.every((id: any) => typeof id === 'string' && ids.includes(id)) && new Set(response).size === response.length
+  }
+  if (question.type === 'match_pairs') {
+    if (typeof response !== 'object' || response === null || Array.isArray(response)) return false
+    const left = optionIds(payload.left)
+    const right = optionIds(payload.right)
+    const keys = Object.keys(response)
+    const values = Object.values(response)
+    return keys.length === left.length && keys.every((id) => left.includes(id)) && values.length === right.length && values.every((id) => typeof id === 'string' && right.includes(id)) && new Set(values).size === right.length
+  }
+  return false
 }
 
 function evaluateResponse(question: any, response: any): boolean {
@@ -590,9 +728,23 @@ function evaluateResponse(question: any, response: any): boolean {
   return false
 }
 
-async function updateStreak(client: any, userId: string): Promise<void> {
-  const today = new Date()
-  const todayStr = today.toISOString().slice(0, 10)
+function localDateKey(date: Date, timezone: string): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: timezone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(date)
+  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]))
+  return `${values.year}-${values.month}-${values.day}`
+}
+
+function daysBetween(dateA: string, dateB: string): number {
+  return Math.round((Date.parse(`${dateB}T00:00:00Z`) - Date.parse(`${dateA}T00:00:00Z`)) / 86_400_000)
+}
+
+async function updateStreak(client: any, userId: string, timezone: string): Promise<void> {
+  const todayStr = localDateKey(new Date(), timezone)
   const res: any = await client.query(
     `SELECT last_study_date, streak FROM learning.user_stats WHERE user_id = $1`,
     [userId]
@@ -602,11 +754,10 @@ async function updateStreak(client: any, userId: string): Promise<void> {
     const last = res.rows[0].last_study_date
     const prevStreak = res.rows[0].streak
     if (last) {
-      const lastDate = new Date(last)
-      const diffDays = Math.floor((today.getTime() - lastDate.getTime()) / (1000 * 60 * 60 * 24))
-      if (diffDays === 0) streak = prevStreak
-      else if (diffDays === 1) streak = prevStreak + 1
-      else streak = 1
+      const lastDate = last instanceof Date ? last.toISOString().slice(0, 10) : String(last).slice(0, 10)
+      const diffDays = daysBetween(lastDate, todayStr)
+      if (diffDays < 0 || diffDays === 0) return
+      if (diffDays === 1) streak = prevStreak + 1
     }
   }
   await client.query(

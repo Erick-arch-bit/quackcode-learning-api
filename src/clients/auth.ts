@@ -12,7 +12,7 @@ export interface IntrospectResult {
   sub: string // user_id
   role: string
   sid: string
-  timezone?: string
+  timezone: string
 }
 
 export async function introspectToken(token: string): Promise<IntrospectResult> {
