@@ -286,6 +286,7 @@ export const attemptsRoutes = new Elysia({ prefix: '/attempts' })
             explanation: question ? question.explanation : null,
             lives,
             answered_count: await countAnswers(client, params.id),
+            status: att.status,
             attempt_status: att.status,
           }
         }
@@ -354,6 +355,7 @@ export const attemptsRoutes = new Elysia({ prefix: '/attempts' })
           explanation: question.explanation,
           lives,
           answered_count: answeredCount,
+          status: attemptStatus,
           attempt_status: attemptStatus,
         }
       } catch (err) {
